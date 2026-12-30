@@ -1,17 +1,21 @@
 import type { Metadata } from 'next'
 import { SchemaJsonLd } from '@/components/seo/schema-jsonld'
-import { SITE_CONFIG, type TaskKey } from '@/lib/site-config'
+import { SITE_CONFIG } from '@/lib/site-config'
 import { buildPageMetadata } from '@/lib/seo'
-import { fetchHomeTaskFeed, fetchHomeTimeSections, type HomeTimeSection } from '@/lib/task-data'
+import { fetchHomeTaskFeed, fetchPaginatedTaskPosts } from '@/lib/task-data'
+import { Ads } from '@/lib/ads'
+import { getPostImage, uniquePosts } from '@/editable/cards/post-data'
 import { pagesContent } from '@/editable/content/pages.content'
-import type { SitePost } from '@/lib/site-connector'
 import {
+  EditableHomeCta,
   EditableHomeHero,
   EditableMagazineSplit,
+  EditableStoryRail,
   EditableTimeCollections,
+  type HomeFeed,
 } from '@/editable/sections/HomeSections'
 import { EditableSiteShell } from '@/editable/shell/EditableSiteShell'
-import { Ads } from '@/lib/ads'
+
 export const revalidate = 300
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -26,24 +30,35 @@ export async function generateMetadata(): Promise<Metadata> {
   })
 }
 
-type TaskFeedItem = { task: (typeof SITE_CONFIG.tasks)[number]; posts: SitePost[] }
-
-function uniquePosts(posts: SitePost[]) {
-  return Array.from(new Map(posts.map((post) => [post.slug || post.id || post.title, post])).values())
+/**
+ * Posts for every enabled task. The task-scoped feed trusts posts without type
+ * metadata; the mixed feed keeps posts whose category is outside the shared
+ * list. Merging both means nothing published is dropped from the homepage.
+ */
+async function fetchHomeFeeds(): Promise<HomeFeed[]> {
+  const tasks = SITE_CONFIG.tasks.filter((task) => task.enabled)
+  const [mixed, ...scoped] = await Promise.all([
+    fetchHomeTaskFeed(24, { timeoutMs: 5000 }),
+    ...tasks.map((task) => fetchPaginatedTaskPosts(task.key, { limit: 24 })),
+  ])
+  return tasks
+    .map((task, index) => ({
+      task: task.key,
+      posts: uniquePosts([...scoped[index].posts, ...(mixed.find((item) => item.task.key === task.key)?.posts || [])]),
+    }))
+    .filter(({ posts }) => posts.length)
 }
 
 export default async function HomePage() {
-  const primaryTask = (SITE_CONFIG.tasks.find((task) => task.enabled)?.key || 'article') as TaskKey
-  const primaryRoute = SITE_CONFIG.taskViews[primaryTask] || `/${primaryTask}`
-  const taskFeed: TaskFeedItem[] = await fetchHomeTaskFeed(30, { timeoutMs: 2500 })
-  const primaryPosts = uniquePosts(
-    taskFeed.find(({ task }) => task.key === primaryTask)?.posts || taskFeed.flatMap(({ posts }) => posts)
-  ).slice(0, 30)
-  const timeSections: HomeTimeSection[] = await fetchHomeTimeSections(primaryTask, { limit: 10, timeoutMs: 2500 })
+  const feeds = await fetchHomeFeeds()
+  const [lead, second, ...others] = feeds
+  const spotlight = lead?.posts[0]
+  const railCount = 7
+  const gridCount = second ? 6 : 9
   const baseUrl = SITE_CONFIG.baseUrl.replace(/\/$/, '')
 
   return (
-    <EditableSiteShell>
+    <EditableSiteShell cover={getPostImage(spotlight)}>
       <main>
         <SchemaJsonLd
           data={{
@@ -59,37 +74,29 @@ export default async function HomePage() {
           }}
         />
 
-        {/* Dark hero with carousel */}
-        <EditableHomeHero
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
+        <EditableHomeHero task={lead?.task || 'image'} post={spotlight} />
+        <EditableStoryRail feeds={feeds} />
+        <Ads slot="header" showLabel eager className="mx-auto mt-8 w-full" />
 
-        <div className="mx-auto max-w-[1280px] px-4 py-4">
-          <Ads slot="header" showLabel eager className="mx-auto w-full" />
-        </div>
+        {lead ? (
+          <>
+            <EditableMagazineSplit
+              main={{ task: lead.task, posts: lead.posts.length > 1 ? lead.posts.slice(1, 1 + gridCount) : lead.posts }}
+              rail={second ? { task: second.task, posts: second.posts.slice(0, railCount) } : undefined}
+            />
+            <EditableTimeCollections
+              feeds={[
+                { task: lead.task, posts: lead.posts.slice(1 + gridCount) },
+                ...(second ? [{ task: second.task, posts: second.posts.slice(railCount) }] : []),
+                ...others,
+              ]}
+            />
+          </>
+        ) : (
+          <EditableHomeCta />
+        )}
 
-        {/* Editor's Pick + Hot Right Now */}
-        <EditableMagazineSplit
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
-
-        {/* Editor Verified + Writer CTA + Stats + Authors + Latest Posts */}
-        <EditableTimeCollections
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
-
-        <div className="mx-auto max-w-[1280px] px-4 py-4">
-          <Ads slot="sidebar" showLabel eager className="mx-auto w-full" />
-        </div>
+        <Ads slot="sidebar" showLabel className="mx-auto mt-14 w-full" />
       </main>
     </EditableSiteShell>
   )

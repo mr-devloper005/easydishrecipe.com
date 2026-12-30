@@ -5,7 +5,7 @@ import { MessageCircle, Send } from 'lucide-react'
 
 type Comment = { id: string; name: string; comment: string; createdAt: string }
 
-const storageKey = (slug: string) => `editable:article-comments:${slug}`
+const storageKey = (slug: string) => `slot4:article-comments:${slug}`
 
 function timeAgo(value?: string) {
   if (!value) return ''
